@@ -1,0 +1,21 @@
+[project]
+name = "bigdata-project"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Raphael", email = "150040716+raphael9410@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "duckdb>=2.0.1",
+    "pandas>=3.1.2",
+    "trino>=0.340.0",
+]
+
+[project.scripts]
+bigdata-project = "bigdata_project:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

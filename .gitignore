@@ -1,0 +1,11 @@
+.*
+!.gitignore
+!.gitkeep
+!.python-version
+__pycache__/
+# Data lives on S3, not in Git
+*.csv
+*.parquet
+data/
+warehouse/**/data/
+s3.env
