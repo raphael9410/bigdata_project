@@ -8,7 +8,6 @@
 ## Prerequisites
 
 - An Onyxia account with its personal S3 bucket `user-<username>` (equal to `$KUBERNETES_NAMESPACE`)
-- An Onyxia `vscode-pyspark` service with `kubectl` rights in the namespace (`kubectl auth can-i create jobs` → `yes`)
 - Enough Onyxia resources: the Spark step needs a lot of CPU and memory, so set the vscode-pyspark service to the maximum resources allowed
 - Tools available in the service: `git`, `uv`, `aws CLI`, `kubectl`, `duckdb`, `pyspark`
 - Network access from the cluster to `www.football-data.co.uk` (raw data) and Maven Central (Iceberg jars)
