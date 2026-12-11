@@ -1,0 +1,85 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ingest-bronze
+  labels:
+    app: bigdata-project
+    step: ingest-bronze
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: bigdata-project
+        step: ingest-bronze
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: download
+          image: curlimages/curl:8.11.1
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              BASE_URL="https://football-data.co.uk/mmz4281"
+              LEAGUES="E0 F1 D1 I1 SP1"
+              # <code used in the URL>:<season label used in the S3 key>
+              SEASONS="1819:2018-2019 1920:2019-2020 2021:2020-2021 2122:2021-2022"
+              date -u +%Y-%m-%dT%H:%M:%SZ > /data/download_date.txt
+              for league in $LEAGUES; do
+                for pair in $SEASONS; do
+                  code="${pair%%:*}"
+                  season="${pair##*:}"
+                  dir="/data/football/league=$league/season=$season"
+                  mkdir -p "$dir"
+                  url="$BASE_URL/$code/$league.csv"
+                  curl -fsSL --retry 3 --retry-delay 2 -o "$dir/$league.csv" "$url"
+                  echo "downloaded $url -> $dir/$league.csv ($(wc -c < "$dir/$league.csv") bytes)"
+                done
+              done
+              echo "files: $(find /data/football -name '*.csv' | wc -l)"
+              echo "total bytes: $(find /data/football -name '*.csv' -exec cat {} + | wc -c)"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: raw-data
+              mountPath: /data
+      containers:
+        - name: upload
+          image: amazon/aws-cli:2.22.35
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              DOWNLOAD_DATE=$(cat /data/download_date.txt)
+              aws s3 cp /data/football "s3://$LAB_BUCKET_NAME/bronze/football/" \
+                --recursive \
+                --content-type text/csv \
+                --metadata "source=football-data.co.uk,download_date=$DOWNLOAD_DATE,pipeline=ingest-bronze"
+              echo "--- bronze layer content"
+              aws s3 ls "s3://$LAB_BUCKET_NAME/bronze/football/" --recursive --summarize
+          envFrom:
+            - configMapRef:
+                name: football-s3-config
+            - secretRef:
+                name: football-s3-credentials
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: raw-data
+              mountPath: /data
+              readOnly: true
+      volumes:
+        - name: raw-data
+          emptyDir: {}
