@@ -7,11 +7,16 @@ from pyspark.sql import functions as F
 LEAGUES = ["E0", "F1", "D1", "I1", "SP1"]
 SEASONS = ["2018-2019", "2019-2020", "2020-2021", "2021-2022"]
  
+# Closed-doors period: first top-flight matches without fans -> end of season 2020/21
 CLOSED_DOORS_START = "2020-03-09"
 CLOSED_DOORS_END = "2021-06-30"
  
  
 def build_spark(bucket: str, silver_format: str) -> SparkSession:
+    """SparkSession with S3A access, and an Iceberg catalog "lab" (type hadoop) in the bucket.
+ 
+    The Iceberg runtime jar is added by spark-submit --packages (see run_silver.sh).
+    """
     builder = (
         SparkSession.builder.appName("bigdata-project-silver")
         .config("spark.hadoop.fs.s3a.endpoint", f"https://{os.environ['AWS_S3_ENDPOINT']}")
@@ -25,7 +30,12 @@ def build_spark(bucket: str, silver_format: str) -> SparkSession:
         .config("spark.hadoop.fs.s3a.path.style.access", "true")
         .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
         .config("spark.sql.session.timeZone", "UTC")
+        # ANSI mode (default in Spark 4) raises an error on an invalid cast or date.
+        # Disabled so that an invalid value becomes NULL and the row goes to quarantine.
         .config("spark.sql.ansi.enabled", "false")
+        # 7,203 rows: the default of 200 shuffle partitions produced 200 tiny files
+        # per league (1,003 objects, 10 MB for 2.9 MB of raw CSV)
+        .config("spark.sql.shuffle.partitions", "8")
     )
     if silver_format == "iceberg":
         builder = (
@@ -41,6 +51,13 @@ def build_spark(bucket: str, silver_format: str) -> SparkSession:
  
  
 def read_bronze(spark: SparkSession, bronze_root: str) -> DataFrame:
+    """Reads the 20 files one by one and unions them by column name.
+ 
+    A single spark.read.csv() on all the files is NOT safe here: Spark takes the header
+    of one file and maps the other files by position, while the 2018/19 files have
+    61-62 columns (no "Time") and the later ones 105-106. Every value is read as a
+    string (no inferSchema) and typed explicitly afterwards.
+    """
     frames = []
     for league in LEAGUES:
         for season in SEASONS:
@@ -60,10 +77,12 @@ def read_bronze(spark: SparkSession, bronze_root: str) -> DataFrame:
  
  
 def col_or_null(df: DataFrame, name: str):
+    """Column if present in the union, NULL otherwise."""
     return F.col(name) if name in df.columns else F.lit(None).cast("string")
  
  
 def empty_to_null(df: DataFrame, name: str):
+    """Column as string, with empty or blank values replaced by NULL."""
     value = col_or_null(df, name)
     return F.when(F.trim(value) == "", None).otherwise(value)
  
@@ -77,6 +96,7 @@ def to_int(df: DataFrame, name: str):
  
  
 def type_matches(bronze: DataFrame) -> DataFrame:
+    """Selects the columns used by the analysis, renames and types them."""
     typed = bronze.select(
         F.col("league"),
         F.col("season"),
@@ -100,6 +120,7 @@ def type_matches(bronze: DataFrame) -> DataFrame:
         to_double(bronze, "B365H").alias("odds_b365_home"),
         to_double(bronze, "B365D").alias("odds_b365_draw"),
         to_double(bronze, "B365A").alias("odds_b365_away"),
+        # Market average odds: "BbAv*" (Betbrain) in 2018/19, "Avg*" from 2019/20
         F.coalesce(to_double(bronze, "AvgH"), to_double(bronze, "BbAvH")).alias("odds_avg_home"),
         F.coalesce(to_double(bronze, "AvgD"), to_double(bronze, "BbAvD")).alias("odds_avg_draw"),
         F.coalesce(to_double(bronze, "AvgA"), to_double(bronze, "BbAvA")).alias("odds_avg_away"),
@@ -122,6 +143,7 @@ def type_matches(bronze: DataFrame) -> DataFrame:
  
  
 def split_valid_invalid(typed: DataFrame):
+    """Data quality rules. Rejected rows go to quarantine with the first failed rule."""
     expected_result = (
         F.when(F.col("home_goals") > F.col("away_goals"), "H")
         .when(F.col("home_goals") < F.col("away_goals"), "A")
@@ -190,26 +212,30 @@ def main() -> None:
     if silver_format == "iceberg":
         spark.sql("CREATE NAMESPACE IF NOT EXISTS lab.silver")
         (
-            valid.sortWithinPartitions("league", "match_date")
+            valid.repartition("league")
+            .sortWithinPartitions("league", "match_date")
             .writeTo("lab.silver.matches")
             .partitionedBy(F.col("league"))
             .createOrReplace()
         )
-        invalid.writeTo("lab.silver.matches_quarantine").createOrReplace()
+        invalid.coalesce(1).writeTo("lab.silver.matches_quarantine").createOrReplace()
         silver = spark.table("lab.silver.matches")
         quarantine = spark.table("lab.silver.matches_quarantine")
     else:
         silver_root = os.environ.get("SILVER_ROOT", f"s3a://{bucket}/silver/football")
         (
-            valid.sortWithinPartitions("league", "match_date")
+            # One partition per league -> one Parquet file per league directory
+            valid.repartition("league")
+            .sortWithinPartitions("league", "match_date")
             .write.mode("overwrite")
             .partitionBy("league")
             .parquet(f"{silver_root}/matches")
         )
-        invalid.write.mode("overwrite").parquet(f"{silver_root}/matches_quarantine")
+        invalid.coalesce(1).write.mode("overwrite").parquet(f"{silver_root}/matches_quarantine")
         silver = spark.read.parquet(f"{silver_root}/matches")
         quarantine = spark.read.parquet(f"{silver_root}/matches_quarantine")
  
+    # Validation: no row lost, no duplicate key
     assert silver.count() + quarantine.count() + duplicates_removed == bronze_count
     assert silver.select("match_id").distinct().count() == silver.count()
     print("validation: OK (bronze = silver + quarantine + duplicates, match_id unique)")
