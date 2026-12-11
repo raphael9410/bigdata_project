@@ -19,7 +19,8 @@ duckdb -c "
   ORDER BY league, season;
 "
  
-echo "--- Metadata of one object"
+echo "--- System metadata of one object"
 aws s3api --profile default head-object \
   --bucket "$BUCKET" --key "${PREFIX}league=E0/season=2018-2019/E0.csv" \
-  --query '{Size: ContentLength, ETag: ETag, Metadata: Metadata}'
+  --query '{Size: ContentLength, ETag: ETag, LastModified: LastModified}'
+ 

@@ -57,11 +57,10 @@ spec:
           args:
             - |
               set -eu
-              DOWNLOAD_DATE=$(cat /data/download_date.txt)
-              aws s3 cp /data/football "s3://$LAB_BUCKET_NAME/bronze/football/" \
-                --recursive \
-                --content-type text/csv \
-                --metadata "source=football-data.co.uk,download_date=$DOWNLOAD_DATE,pipeline=ingest-bronze"
+              echo "source: football-data.co.uk - download date: $(cat /data/download_date.txt)"
+              # No --metadata: the S3 backend (SeaweedFS) rejects the signature of
+              # PutObject requests carrying user metadata (SignatureDoesNotMatch)
+              aws s3 cp /data/football "s3://$LAB_BUCKET_NAME/bronze/football/" --recursive
               echo "--- bronze layer content"
               aws s3 ls "s3://$LAB_BUCKET_NAME/bronze/football/" --recursive --summarize
           envFrom:
